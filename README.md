@@ -14,16 +14,22 @@ Download attachments from a Telegram Web K channel into one ZIP. Choose which fi
 
 1. Click **Channel downloads** in the bottom-right corner.
 2. Select your file types. The options are **Images**, **Videos**, **Music and audio**, **Voice messages**, **GIFs and stickers**, and **Other files**.
-3. Click **Download**. If your browser opens a save dialog, choose where to save the ZIP. Keep the channel open while the script scans available posts, newest first.
+3. Click **Download**. If your browser opens a save dialog, choose where to save the ZIP. Keep the channel open while the script scans available posts, newest first. Open another channel and repeat to save it to its own ZIP.
 
-The script saves a single `.zip` file. On browsers without a save dialog, it sends the ZIP to your browser's downloads when the scan finishes. **Stop** saves a partial ZIP with the files already collected.
+Each ZIP is named after its channel, such as `My Channel.zip`. On browsers without a save dialog, the ZIP goes to your browser's downloads. **Stop** saves a partial ZIP with the files already collected.
+
+### Filenames and dates
+
+- Attachments keep the original filenames Telegram supplies, with filesystem-incompatible characters replaced. If two attachments have the same name, the later copy in the archive goes under `Duplicates/post-<id>/` with its filename intact.
+- Photos sent as regular Telegram photos often have no filename. The script names those `photo-<post-id>.jpg`. Photos sent as files keep their supplied filenames.
+- Each ZIP entry stores the original channel post time as its modified date. The script leaves any capture date embedded inside the media untouched.
 
 ## Troubleshooting
 
 | What you see | What to check |
 | --- | --- |
 | The button is missing | Open the `/k/` version of Telegram Web, enable the script in Tampermonkey, and refresh. If Chrome or Edge prompts for userscript access, enable **Allow User Scripts** in Tampermonkey's extension details. |
-| You still see **Download history** | Replace the older script in Tampermonkey with the current version, save, and refresh Telegram Web K. |
+| The ZIP still has a numeric channel ID or files have post ID prefixes | Replace the older script in Tampermonkey with the current version, save, and refresh Telegram Web K. |
 | The script finishes with no matches | Check the selected types and whether the channel allows saving. The script covers direct broadcast-channel attachments. Link previews, paid media, and expiring attachments are outside its scope. |
 | Telegram's download interface is unavailable | Refresh Telegram Web K. Telegram updates can change the internal interface the script uses. |
 
