@@ -85,7 +85,7 @@
     let offsetId = 0;
     for (;;) {
       await assertCanSave(run);
-      report('Reading channel history.');
+      report('Reading channel history…');
       const page = await run.messages.requestHistory({ peerId: run.peerId, limit: 100, offsetId });
       assertActive(run);
       if (!Array.isArray(page?.messages)) throw new Error('Telegram returned an unreadable history page.');
@@ -104,7 +104,7 @@
         if (!attachment || !run.selected.has(attachment.category)) continue;
 
         await assertCanSave(run);
-        report(`Downloading ${categories[attachment.category].toLowerCase()} from message ${id}.`);
+        report(`Downloading ${categories[attachment.category].toLowerCase()} from message ${id}…`);
         try {
           await run.downloader.downloadToDisc({ media: attachment.media });
           run.submitted++;
@@ -185,7 +185,7 @@
   function report(run, message) {
     status.textContent = message;
     counts.hidden = false;
-    counts.textContent = `${run.scanned} posts checked � ${run.submitted} sent to browser � ${run.failed} failed`;
+    counts.textContent = `${run.scanned} posts checked · ${run.submitted} sent to browser · ${run.failed} failed`;
     failure.hidden = !run.lastFailure;
     failure.textContent = run.lastFailure;
   }
@@ -199,7 +199,7 @@
     if (!activeRun) return;
     activeRun.stop = true;
     stop.disabled = true;
-    report(activeRun, 'Stopping after the current Telegram request.');
+    report(activeRun, 'Stopping after the current Telegram request…');
   });
 
   start.addEventListener('click', async () => {
@@ -224,7 +224,7 @@
     const downloader = window.appDownloadManager;
     if (typeof messages?.requestHistory !== 'function' || typeof peers?.isBroadcast !== 'function' ||
         typeof peers?.noForwards !== 'function' || typeof downloader?.downloadToDisc !== 'function') {
-      status.textContent = 'Telegram Web K's download interface is unavailable. Reload the tab and try again.';
+      status.textContent = 'Telegram Web K’s download interface is unavailable. Reload the tab and try again.';
       return;
     }
 
@@ -233,7 +233,7 @@
     activeRun = run;
     start.disabled = types.disabled = true;
     stop.disabled = false;
-    report(run, 'Checking the open channel.');
+    report(run, 'Checking the open channel…');
     try {
       await downloadChannel(run, (message) => report(run, message));
       const result = run.submitted || run.failed ? 'Finished checking the channel history.' :
