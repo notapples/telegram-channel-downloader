@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Telegram Channel Downloader
 // @namespace    local.telegram.channel-downloader
-// @version      1.1.0
+// @version      1.2.0
 // @description  Download selected attachments from a Telegram Web K channel into one ZIP.
 // @match        https://web.telegram.org/k/*
 // @match        https://webk.telegram.org/*
@@ -53,17 +53,30 @@
     return extra;
   }
 
+  function zipTimestampExtra(timestamp) {
+    if (timestamp === undefined || timestamp > 0x7fffffff) return new Uint8Array(0);
+    const extra = new Uint8Array(9);
+    const view = new DataView(extra.buffer);
+    view.setUint16(0, 0x5455, true); // Info-ZIP extended timestamp, in UTC seconds.
+    view.setUint16(2, 5, true);
+    view.setUint8(4, 1); // Modification time only.
+    view.setUint32(5, timestamp, true);
+    return extra;
+  }
+
   function zipEntryHeader(entry, central) {
-    const { name, size, offset, crc, date, time } = entry;
+    const { name, size, offset, crc, date, time, timestamp } = entry;
     const largeSize = size >= uint32Max;
     const largeOffset = central && offset >= uint32Max;
     const extraValues = largeSize ? [size, size] : [];
     if (largeOffset) extraValues.push(offset);
-    const extra = zip64Extra(extraValues);
+    const zip64 = zip64Extra(extraValues);
+    const modified = zipTimestampExtra(timestamp);
+    const extraLength = zip64.length + modified.length;
     const fixedLength = central ? 46 : 30;
-    const header = new Uint8Array(fixedLength + name.length + extra.length);
+    const header = new Uint8Array(fixedLength + name.length + extraLength);
     const view = new DataView(header.buffer);
-    const version = extra.length ? 45 : 20;
+    const version = zip64.length ? 45 : 20;
     const fields = central ? 6 : 4;
     view.setUint32(0, central ? 0x02014b50 : 0x04034b50, true);
     if (central) view.setUint16(4, version, true);
@@ -75,10 +88,11 @@
     view.setUint32(fields + 14, Math.min(size, uint32Max), true);
     view.setUint32(fields + 18, Math.min(size, uint32Max), true);
     view.setUint16(fields + 22, name.length, true);
-    view.setUint16(fields + 24, extra.length, true);
+    view.setUint16(fields + 24, extraLength, true);
     if (central) view.setUint32(42, Math.min(offset, uint32Max), true);
     header.set(name, fixedLength);
-    header.set(extra, fixedLength + name.length);
+    header.set(zip64, fixedLength + name.length);
+    header.set(modified, fixedLength + name.length + zip64.length);
     return header;
   }
 
@@ -127,10 +141,11 @@
       this.offset += part.byteLength ?? part.size;
     }
 
-    async add(name, blob, date) {
+    async add(name, blob, timestamp) {
+      const date = timestamp === undefined ? new Date(1980, 0, 1) : new Date(timestamp * 1000);
       const year = Math.min(2107, Math.max(1980, date.getFullYear()));
       const entry = {
-        name: encoder.encode(name), size: blob.size, offset: this.offset, crc: await crc32(blob),
+        name: encoder.encode(name), size: blob.size, offset: this.offset, crc: await crc32(blob), timestamp,
         date: ((year - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate(),
         time: (date.getHours() << 11) | (date.getMinutes() << 5) | (date.getSeconds() >> 1),
       };
@@ -171,18 +186,48 @@
   const extensions = {
     'image/jpeg': 'jpg', 'image/svg+xml': 'svg', 'video/quicktime': 'mov',
     'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'application/x-tgsticker': 'tgs',
+    'application/octet-stream': 'bin',
   };
 
-  function entryName(media, id, blob) {
-    const original = media.file_name || media.attributes?.find((item) =>
-      item._ === 'documentAttributeFilename')?.file_name || '';
-    const basename = original.split(/[\\/]/).pop().replace(/[<>:"|?*\x00-\x1f\x7f]/g, '_').trim().replace(/[. ]+$/, '');
-    const suffix = basename.match(/\.[a-z0-9]{1,15}$/i)?.[0] || '';
-    const mime = media._ === 'photo' ? 'image/jpeg' : (media.mime_type || blob.type);
-    const mimeExtension = mime.match(/^(?:image|audio|video|application)\/([a-z0-9]{1,12})$/i)?.[1];
-    const ext = suffix || `.${extensions[mime] || mimeExtension || 'bin'}`;
-    const stem = suffix ? basename.slice(0, -suffix.length) : basename;
-    return `${id} - ${Array.from(stem || (media._ === 'photo' ? 'photo' : 'attachment')).slice(0, 55).join('')}${ext}`;
+  function safeFileComponent(value) {
+    const name = value.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, '_').replace(/[. ]+$/, '');
+    return /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i.test(name) ? `_${name}` : name;
+  }
+
+  function fitFileComponent(name, maxBytes, suffix = '') {
+    if (encoder.encode(name).length <= maxBytes) return name;
+    const stem = suffix ? name.slice(0, -suffix.length) : name;
+    let shortened = '';
+    let remaining = maxBytes - encoder.encode(suffix).length;
+    for (const character of stem) {
+      remaining -= encoder.encode(character).length;
+      if (remaining < 0) break;
+      shortened += character;
+    }
+    return shortened.replace(/[. ]+$/, '') + suffix;
+  }
+
+  function entryName(media, id, blob, usedNames) {
+    const original = media.attributes?.find((item) => item._ === 'documentAttributeFilename')?.file_name || media.file_name;
+    let name = typeof original === 'string' ? safeFileComponent(original) : '';
+    if (name) {
+      const suffix = name.match(/\.[a-z0-9]{1,15}$/i)?.[0];
+      name = fitFileComponent(name, 240, suffix);
+    } else {
+      const photo = media._ === 'photo';
+      const mime = photo ? 'image/jpeg' : (media.mime_type || blob.type);
+      const mimeExtension = mime.match(/^(?:image|audio|video|application)\/([a-z0-9]{1,12})$/i)?.[1];
+      name = `${photo ? 'photo' : 'attachment'}-${id}.${extensions[mime] || mimeExtension || 'bin'}`;
+    }
+    const key = name.normalize('NFC').toLowerCase();
+    if (usedNames.has(key)) return `Duplicates/post-${id}/${name}`;
+    usedNames.add(key);
+    return name;
+  }
+
+  function attachmentTimestamp(message, media) {
+    return [message.date, media.date].find((value) =>
+      Number.isSafeInteger(value) && value > 0 && value <= 4354819199);
   }
 
   function downloadablePhotoSize(photo) {
@@ -292,8 +337,8 @@
         assertActive(run);
         if (blob) {
           try {
-            const date = Number.isFinite(message.date) ? new Date(message.date * 1000) : new Date();
-            await run.archive.add(entryName(media, id, blob), blob, date);
+            const name = entryName(media, id, blob, run.usedNames);
+            await run.archive.add(name, blob, attachmentTimestamp(message, media));
             run.added++;
           } catch (error) {
             run.archiveBroken = true;
@@ -366,6 +411,7 @@
   const counts = shadow.getElementById('counts');
   const failure = shadow.getElementById('failure');
   let activeRun = null;
+  let resolvedChannel = null;
 
   function report(run, message) {
     status.textContent = message;
@@ -397,7 +443,8 @@
       return;
     }
 
-    const peerId = window.appImManager?.chat?.peerId;
+    const chat = window.appImManager?.chat;
+    const peerId = chat?.peerId;
     const accountId = window.rootScope?.myId;
     if (!peerId || !accountId) {
       status.textContent = 'Sign in to Telegram Web K and open a channel first.';
@@ -413,14 +460,32 @@
       return;
     }
 
-    const run = { peerId, accountId, messages, peers, downloader, selected,
+    const run = { peerId, accountId, messages, peers, downloader, selected, usedNames: new Set(['duplicates']),
       scanned: 0, added: 0, failed: 0, lastFailure: '', stop: false, archiveBroken: false };
-    const zipName = `telegram-channel-${String(peerId).replace(/^-/, '')}-${new Date().toISOString().slice(0, 10)}.zip`;
     activeRun = run;
     start.disabled = types.disabled = true;
     try {
+      const chatPeer = typeof chat.peer === 'function' ? chat.peer() : chat.peer;
+      const mirroredPeer = window.apiManagerProxy?.getPeer?.(peerId) || window.mtprotoMessagePort?.getPeer?.(peerId);
+      const cachedTitle = resolvedChannel?.peerId === peerId && resolvedChannel.accountId === accountId && resolvedChannel.title;
+      let title = mirroredPeer?.title || chatPeer?.title || cachedTitle;
+      const hasSaveDialog = typeof window.showSaveFilePicker === 'function';
+      if (!title) {
+        report(run, 'Reading the channel name…');
+        title = (await peers.getPeer?.(peerId))?.title;
+        assertActive(run);
+        if (!title) throw new Error('Open a Telegram broadcast channel with a visible title first.');
+        resolvedChannel = { peerId, accountId, title };
+        if (hasSaveDialog) {
+          // The picker requires a fresh click after the asynchronous lookup.
+          report(run, 'Channel name ready. Click Download to choose where to save the ZIP.');
+          return;
+        }
+      }
+      const archiveTitle = safeFileComponent(title.trim()) || `Telegram channel ${String(peerId).replace(/^-/, '')}`;
+      const zipName = `${fitFileComponent(archiveTitle, 235)}.zip`;
       let handle;
-      if (typeof window.showSaveFilePicker === 'function') {
+      if (hasSaveDialog) {
         report(run, 'Choose where to save the ZIP.');
         try {
           handle = await window.showSaveFilePicker({
