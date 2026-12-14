@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Telegram Channel Downloader
 // @namespace    local.telegram.channel-downloader
-// @version      1.0.0
-// @description  Download selected attachment types from an open Telegram Web K channel.
+// @version      1.1.0
+// @description  Download selected attachments from a Telegram Web K channel into one ZIP.
 // @match        https://web.telegram.org/k/*
 // @match        https://webk.telegram.org/*
 // @run-at       document-idle
@@ -21,6 +21,176 @@
     voice: 'Voice messages', animations: 'GIFs and stickers', files: 'Other files',
   };
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const encoder = new TextEncoder();
+  const uint16Max = 0xffff;
+  const uint32Max = 0xffffffff;
+  const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
+    for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ ((value & 1) ? 0xedb88320 : 0);
+    return value;
+  });
+
+  async function crc32(blob) {
+    let crc = uint32Max;
+    const reader = blob.stream().getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return (crc ^ uint32Max) >>> 0;
+        for (const byte of value) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 0xff];
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  function zip64Extra(values) {
+    if (!values.length) return new Uint8Array(0);
+    const extra = new Uint8Array(4 + values.length * 8);
+    const view = new DataView(extra.buffer);
+    view.setUint16(0, 1, true); // ZIP64 extra field ID.
+    view.setUint16(2, values.length * 8, true);
+    values.forEach((value, index) => view.setBigUint64(4 + index * 8, BigInt(value), true));
+    return extra;
+  }
+
+  function zipEntryHeader(entry, central) {
+    const { name, size, offset, crc, date, time } = entry;
+    const largeSize = size >= uint32Max;
+    const largeOffset = central && offset >= uint32Max;
+    const extraValues = largeSize ? [size, size] : [];
+    if (largeOffset) extraValues.push(offset);
+    const extra = zip64Extra(extraValues);
+    const fixedLength = central ? 46 : 30;
+    const header = new Uint8Array(fixedLength + name.length + extra.length);
+    const view = new DataView(header.buffer);
+    const version = extra.length ? 45 : 20;
+    const fields = central ? 6 : 4;
+    view.setUint32(0, central ? 0x02014b50 : 0x04034b50, true);
+    if (central) view.setUint16(4, version, true);
+    view.setUint16(fields, version, true);
+    view.setUint16(fields + 2, 0x0800, true); // UTF-8 names, stored entries (method 0).
+    view.setUint16(fields + 6, time, true);
+    view.setUint16(fields + 8, date, true);
+    view.setUint32(fields + 10, crc, true);
+    view.setUint32(fields + 14, Math.min(size, uint32Max), true);
+    view.setUint32(fields + 18, Math.min(size, uint32Max), true);
+    view.setUint16(fields + 22, name.length, true);
+    view.setUint16(fields + 24, extra.length, true);
+    if (central) view.setUint32(42, Math.min(offset, uint32Max), true);
+    header.set(name, fixedLength);
+    header.set(extra, fixedLength + name.length);
+    return header;
+  }
+
+  function zipEndRecords(count, start, size) {
+    const hasZip64 = count >= uint16Max || start >= uint32Max || size >= uint32Max;
+    const end = new Uint8Array(hasZip64 ? 98 : 22);
+    const view = new DataView(end.buffer);
+    if (hasZip64) {
+      view.setUint32(0, 0x06064b50, true);
+      view.setBigUint64(4, 44n, true);
+      view.setUint16(12, 45, true);
+      view.setUint16(14, 45, true);
+      view.setBigUint64(24, BigInt(count), true);
+      view.setBigUint64(32, BigInt(count), true);
+      view.setBigUint64(40, BigInt(size), true);
+      view.setBigUint64(48, BigInt(start), true);
+      view.setUint32(56, 0x07064b50, true);
+      view.setBigUint64(64, BigInt(start + size), true);
+      view.setUint32(72, 1, true);
+    }
+    const offset = end.length - 22;
+    view.setUint32(offset, 0x06054b50, true);
+    view.setUint16(offset + 8, Math.min(count, uint16Max), true);
+    view.setUint16(offset + 10, Math.min(count, uint16Max), true);
+    view.setUint32(offset + 12, Math.min(size, uint32Max), true);
+    view.setUint32(offset + 16, Math.min(start, uint32Max), true);
+    return end;
+  }
+
+  class ChannelZip {
+    constructor(handle) {
+      this.handle = handle;
+      this.stream = null;
+      this.parts = [];
+      this.entries = [];
+      this.offset = 0;
+    }
+
+    async write(part) {
+      if (this.handle) {
+        this.stream ||= await this.handle.createWritable();
+        await this.stream.write(part);
+      } else {
+        this.parts.push(part);
+      }
+      this.offset += part.byteLength ?? part.size;
+    }
+
+    async add(name, blob, date) {
+      const year = Math.min(2107, Math.max(1980, date.getFullYear()));
+      const entry = {
+        name: encoder.encode(name), size: blob.size, offset: this.offset, crc: await crc32(blob),
+        date: ((year - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate(),
+        time: (date.getHours() << 11) | (date.getMinutes() << 5) | (date.getSeconds() >> 1),
+      };
+      await this.write(zipEntryHeader(entry, false));
+      await this.write(blob);
+      this.entries.push(entry);
+    }
+
+    async save(name) {
+      const start = this.offset;
+      for (const entry of this.entries) await this.write(zipEntryHeader(entry, true));
+      await this.write(zipEndRecords(this.entries.length, start, this.offset - start));
+      if (this.stream) {
+        await this.stream.close();
+      } else {
+        const url = URL.createObjectURL(new Blob(this.parts, { type: 'application/zip' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = name;
+        link.hidden = true;
+        document.body.append(link);
+        try {
+          link.click();
+        } finally {
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        }
+      }
+      this.parts.length = 0;
+    }
+
+    async abort() {
+      this.parts.length = 0;
+      if (this.stream) await this.stream.abort().catch(() => {});
+    }
+  }
+
+  const extensions = {
+    'image/jpeg': 'jpg', 'image/svg+xml': 'svg', 'video/quicktime': 'mov',
+    'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'application/x-tgsticker': 'tgs',
+  };
+
+  function entryName(media, id, blob) {
+    const original = media.file_name || media.attributes?.find((item) =>
+      item._ === 'documentAttributeFilename')?.file_name || '';
+    const basename = original.split(/[\\/]/).pop().replace(/[<>:"|?*\x00-\x1f\x7f]/g, '_').trim().replace(/[. ]+$/, '');
+    const suffix = basename.match(/\.[a-z0-9]{1,15}$/i)?.[0] || '';
+    const mime = media._ === 'photo' ? 'image/jpeg' : (media.mime_type || blob.type);
+    const mimeExtension = mime.match(/^(?:image|audio|video|application)\/([a-z0-9]{1,12})$/i)?.[1];
+    const ext = suffix || `.${extensions[mime] || mimeExtension || 'bin'}`;
+    const stem = suffix ? basename.slice(0, -suffix.length) : basename;
+    return `${id} - ${Array.from(stem || (media._ === 'photo' ? 'photo' : 'attachment')).slice(0, 55).join('')}${ext}`;
+  }
+
+  function downloadablePhotoSize(photo) {
+    return photo.sizes.reduce((largest, size) => {
+      if (!['photoSize', 'photoSizeProgressive'].includes(size._)) return largest;
+      return !largest || size.w * size.h >= largest.w * largest.h ? size : largest;
+    }, undefined);
+  }
 
   function attachmentOf(message) {
     const media = message.media;
@@ -105,14 +275,29 @@
 
         await assertCanSave(run);
         report(`Downloading ${categories[attachment.category].toLowerCase()} from message ${id}…`);
+        const { media } = attachment;
+        let blob;
         try {
-          await run.downloader.downloadToDisc({ media: attachment.media });
-          run.submitted++;
+          const thumb = media._ === 'photo' ? downloadablePhotoSize(media) : undefined;
+          if (media._ === 'photo' && !thumb) throw new Error('No downloadable photo size.');
+          blob = await run.downloader.downloadMedia({ media, thumb }, 'blob');
+          if (!(blob instanceof Blob)) throw new Error('Telegram did not return a file.');
         } catch (error) {
           run.failed++;
           run.lastFailure = `Message ${id}: ${errorText(error)}`;
           if (/FLOOD_WAIT|FLOOD_PREMIUM_WAIT|PEER_FLOOD/.test(run.lastFailure)) {
             throw new Error('Telegram asked the script to slow down. Try again after the wait reported below.');
+          }
+        }
+        assertActive(run);
+        if (blob) {
+          try {
+            const date = Number.isFinite(message.date) ? new Date(message.date * 1000) : new Date();
+            await run.archive.add(entryName(media, id, blob), blob, date);
+            run.added++;
+          } catch (error) {
+            run.archiveBroken = true;
+            throw error;
           }
         }
         assertActive(run);
@@ -162,7 +347,7 @@
           `<label><input type="checkbox" value="${key}" checked> ${label}</label>`).join('')}
       </fieldset>
       <div class="actions">
-        <button id="start" type="button">Download history</button>
+        <button id="start" type="button">Download</button>
         <button id="stop" type="button" disabled>Stop</button>
       </div>
       <p id="status" role="status">Open a channel and choose what to download.</p>
@@ -185,7 +370,7 @@
   function report(run, message) {
     status.textContent = message;
     counts.hidden = false;
-    counts.textContent = `${run.scanned} posts checked · ${run.submitted} sent to browser · ${run.failed} failed`;
+    counts.textContent = `${run.scanned} posts checked · ${run.added} added to ZIP · ${run.failed} failed`;
     failure.hidden = !run.lastFailure;
     failure.textContent = run.lastFailure;
   }
@@ -199,7 +384,7 @@
     if (!activeRun) return;
     activeRun.stop = true;
     stop.disabled = true;
-    report(activeRun, 'Stopping after the current Telegram request…');
+    report(activeRun, 'Stopping and saving the files collected so far…');
   });
 
   start.addEventListener('click', async () => {
@@ -223,24 +408,55 @@
     const peers = managers?.appPeersManager;
     const downloader = window.appDownloadManager;
     if (typeof messages?.requestHistory !== 'function' || typeof peers?.isBroadcast !== 'function' ||
-        typeof peers?.noForwards !== 'function' || typeof downloader?.downloadToDisc !== 'function') {
+        typeof peers?.noForwards !== 'function' || typeof downloader?.downloadMedia !== 'function') {
       status.textContent = 'Telegram Web K’s download interface is unavailable. Reload the tab and try again.';
       return;
     }
 
     const run = { peerId, accountId, messages, peers, downloader, selected,
-      scanned: 0, submitted: 0, failed: 0, lastFailure: '', stop: false };
+      scanned: 0, added: 0, failed: 0, lastFailure: '', stop: false, archiveBroken: false };
+    const zipName = `telegram-channel-${String(peerId).replace(/^-/, '')}-${new Date().toISOString().slice(0, 10)}.zip`;
     activeRun = run;
     start.disabled = types.disabled = true;
-    stop.disabled = false;
-    report(run, 'Checking the open channel…');
     try {
-      await downloadChannel(run, (message) => report(run, message));
-      const result = run.submitted || run.failed ? 'Finished checking the channel history.' :
-        'No downloadable attachments matched your selection.';
-      report(run, result);
+      let handle;
+      if (typeof window.showSaveFilePicker === 'function') {
+        report(run, 'Choose where to save the ZIP.');
+        try {
+          handle = await window.showSaveFilePicker({
+            suggestedName: zipName, types: [{ description: 'ZIP archive', accept: { 'application/zip': ['.zip'] } }],
+          });
+        } catch (error) {
+          if (error?.name === 'AbortError') {
+            report(run, 'ZIP download canceled.');
+            return;
+          }
+          throw error;
+        }
+      }
+      run.archive = new ChannelZip(handle);
+      stop.disabled = false;
+      report(run, 'Checking the open channel…');
+      let interruption = '';
+      try {
+        await downloadChannel(run, (message) => report(run, message));
+      } catch (error) {
+        if (run.archiveBroken) throw error;
+        interruption = errorText(error);
+      }
+      stop.disabled = true;
+      if (!run.added) {
+        report(run, interruption || (run.failed ? 'No files could be added to the ZIP.' :
+          'No downloadable attachments matched your selection.'));
+        return;
+      }
+      report(run, 'Finishing the ZIP…');
+      await run.archive.save(zipName);
+      const delivery = handle ? 'saved.' : 'sent to your browser’s downloads.';
+      report(run, interruption ? `${interruption} Partial ZIP ${delivery}` : `ZIP ${delivery}`);
     } catch (error) {
-      report(run, errorText(error));
+      await run.archive?.abort();
+      report(run, `Could not save the ZIP. ${errorText(error)}`);
     } finally {
       activeRun = null;
       stop.disabled = true;
