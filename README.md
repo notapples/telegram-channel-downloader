@@ -1,6 +1,6 @@
 # Telegram Channel Downloader
 
-Bulk-download attachments from a channel in Telegram Web K. Choose which file types to save and let the script scan the channel history for you.
+Download attachments from a Telegram Web K channel into one ZIP. Choose which file types to include and let the script scan the channel history for you.
 
 **[Get the userscript](./telegram-channel-downloader.user.js)** · **[Open Telegram Web K](https://web.telegram.org/k/)**
 
@@ -14,17 +14,17 @@ Bulk-download attachments from a channel in Telegram Web K. Choose which file ty
 
 1. Click **Channel downloads** in the bottom-right corner.
 2. Select your file types. The options are **Images**, **Videos**, **Music and audio**, **Voice messages**, **GIFs and stickers**, and **Other files**.
-3. Click **Download history**. Keep the channel open while the script works through the available posts, newest first. If the browser asks to allow multiple downloads, choose **Allow**.
+3. Click **Download**. If your browser opens a save dialog, choose where to save the ZIP. Keep the channel open while the script scans available posts, newest first.
 
-Files go to your browser's download location. **Stop** ends the batch after the current Telegram request. Check your browser's downloads list for completed files.
+The script saves a single `.zip` file. On browsers without a save dialog, it sends the ZIP to your browser's downloads when the scan finishes. **Stop** saves a partial ZIP with the files already collected.
 
 ## Troubleshooting
 
 | What you see | What to check |
 | --- | --- |
 | The button is missing | Open the `/k/` version of Telegram Web, enable the script in Tampermonkey, and refresh. If Chrome or Edge prompts for userscript access, enable **Allow User Scripts** in Tampermonkey's extension details. |
-| Only the first file downloads | Allow automatic downloads for Telegram Web in your browser's site settings. |
+| You still see **Download history** | Replace the older script in Tampermonkey with the current version, save, and refresh Telegram Web K. |
 | The script finishes with no matches | Check the selected types and whether the channel allows saving. The script covers direct broadcast-channel attachments. Link previews, paid media, and expiring attachments are outside its scope. |
 | Telegram's download interface is unavailable | Refresh Telegram Web K. Telegram updates can change the internal interface the script uses. |
 
-The script uses your existing Telegram Web session and Telegram's built-in download handler. It skips protected content and sends no data to third-party services.
+The script uses your existing Telegram Web session to fetch attachments and creates the ZIP in your browser. It skips protected content and sends no data to third-party services.
