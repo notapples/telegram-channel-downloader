@@ -1,6 +1,6 @@
 # Telegram Channel Downloader
 
-Download attachments from a Telegram Web K channel into one ZIP. Choose which file types to include and let the script scan the channel history for you.
+Use this Tampermonkey userscript in a desktop browser to bulk download attachments from a Telegram Web K channel into one ZIP. If you only want photos or videos, choose which file types to include and let the script scan the channel history for you.
 
 **[Get the userscript](./telegram-channel-downloader.user.js)** · **[Open Telegram Web K](https://web.telegram.org/k/)**
 
@@ -34,3 +34,21 @@ Each ZIP is named after its channel, such as `My Channel.zip`. On browsers witho
 | Telegram's download interface is unavailable | Refresh Telegram Web K. Telegram updates can change the internal interface the script uses. |
 
 The script uses your existing Telegram Web session to fetch attachments and creates the ZIP in your browser. It skips protected content and sends no data to third-party services.
+
+## Frequently asked questions
+
+### How do I save only the photos from a Telegram channel?
+
+In Telegram Web K, open the channel and click **Channel downloads**. Leave only **Images** selected and click **Download**. Photos posted as documents may appear under a different file type.
+
+### Do I need a Telegram bot or an API key?
+
+No. Sign in to Web K in the same browser. The script runs inside that tab and depends on Web K’s internal interface. It does not run in Telegram Desktop or the mobile apps.
+
+### Can I export several channels or a complete chat backup?
+
+Each run saves attachments from one channel. Run it again for another channel. It skips protected content and does not export a conversation transcript. **Stop** keeps a partial ZIP.
+
+## License
+
+No license is specified for this userscript. Please ask the maintainer before redistributing it.
