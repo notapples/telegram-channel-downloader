@@ -1,5 +1,9 @@
 # Telegram Channel Downloader
 
+[![Install Telegram Channel Downloader](https://img.shields.io/badge/Install-Userscript-2ea44f?style=for-the-badge)](https://raw.githubusercontent.com/notapples/telegram-channel-downloader/main/telegram-channel-downloader.user.js)
+
+Needs [Tampermonkey](https://www.tampermonkey.net/) — then click the button and choose **Install**.
+
 Use this Tampermonkey userscript in a desktop browser to bulk download attachments from a Telegram Web K channel into one ZIP. If you only want photos or videos, choose which file types to include and let the script scan the channel history for you.
 
 **[Get the userscript](./telegram-channel-downloader.user.js)** · **[Open Telegram Web K](https://web.telegram.org/k/)**
