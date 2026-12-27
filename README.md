@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/project-logo.png" width="128" alt="Telegram Channel Downloader logo">
+</p>
+
 # Telegram Channel Downloader
 
 [![Install Telegram Channel Downloader](https://img.shields.io/badge/Install-Userscript-2ea44f?style=for-the-badge)](https://raw.githubusercontent.com/notapples/telegram-channel-downloader/main/telegram-channel-downloader.user.js)
